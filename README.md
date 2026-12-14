@@ -12,6 +12,8 @@ The deployment here is complete and works end to end, which makes it a reference
 
 **→ [`aws/README.md`](aws/README.md) — the AWS deployment guide.** Pick one of the two topologies below and follow it end to end.
 
+**→ [`azure/README.md`](azure/README.md) — the Azure deployment guide** (AKS, Application Gateway or NGINX/Kong, cert-manager or Terraform-generated CA). It uses the same two topologies.
+
 Read [`docs/architecture.md`](docs/architecture.md) first if you want to understand the shape of the deployment before running anything.
 
 ## The two topologies

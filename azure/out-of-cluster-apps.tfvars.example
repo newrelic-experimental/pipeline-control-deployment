@@ -1,0 +1,71 @@
+# Out-of-cluster pattern — apps-side cluster tfvars
+#
+# The SECOND AKS cluster in the shared VNet (see out-of-cluster-pcg.tfvars.example
+# for the full context). It hosts application workloads that send telemetry to
+# the gateway in the sibling cluster.
+#
+# Mirrors aws/out-of-cluster-private-dns-apps.tfvars.example.
+#
+# Usage:
+#   1. Copy to `out-of-cluster-apps.tfvars` (gitignored) and fill in YOUR values.
+#   2. Apply the pcg-side file's 1-network FIRST (creates the shared VNet).
+#   3. Apply 2-aks for the apps cluster in its own workspace:
+#        cd azure/2-aks
+#        terraform workspace new apps-cluster
+#        terraform apply -var-file=../out-of-cluster-apps.tfvars
+#
+# 1-network is NOT applied a second time.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CLUSTER IDENTITY
+# ─────────────────────────────────────────────────────────────────────────────
+
+cluster_name = "apps-cluster"
+
+# Same vnet_name as the pcg file — this is how 2-aks finds the shared VNet and
+# subnet ("<vnet_name>-apps-cluster-nodes").
+vnet_name = "pcg-shared"
+
+# Kept identical to the pcg file to prevent drift confusion; only used by
+# 1-network, which isn't re-run here.
+node_subnet_names = ["pcg-cluster", "apps-cluster"]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# NETWORK + REGION
+# ─────────────────────────────────────────────────────────────────────────────
+
+location = "eastus"
+
+# vnet_cidr is intentionally NOT set — the VNet already exists.
+
+# AKS service CIDR must not overlap the VNet. The default (172.16.0.0/16) is
+# fine; separate clusters may reuse the same service CIDR since it is never
+# routed on the VNet.
+
+# Match the pcg file.
+availability_zones = []
+
+# AKS API server access. REQUIRED: set exactly one of the three options below
+# (2-aks refuses to plan otherwise). Include the public IP of the machine that
+# runs Terraform. A private cluster needs VPN, a peered VNet or a runner inside
+# the network, and the out-of-cluster modules talk to BOTH clusters. The NAT
+# gateway's IP (the nodes' egress) is added for you when module 1's network is used.
+api_server_authorized_ip_ranges = ["203.0.113.10/32"]
+# private_cluster_enabled       = true      # no public endpoint
+# allow_unrestricted_api_server = true      # open to the internet (not recommended)
+
+node_pool = {
+  vm_size             = "Standard_D2s_v5"
+  os_disk_size_gb     = 30
+  enable_auto_scaling = false
+  node_count          = 2
+  min_count           = 2
+  max_count           = 2
+}
+
+tags = {
+  Owner    = "your-name"
+  Purpose  = "pipeline-control-gateway"
+  Topology = "out-of-cluster"
+  Cluster  = "apps-cluster"
+}
