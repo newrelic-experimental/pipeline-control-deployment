@@ -1044,13 +1044,14 @@ EOF
 fi
 
 # ── Post-apply hints ─────────────────────────────────────────────────────────
+PCG_DIR="flux"; [[ "$PCG_MODE" == "x" ]] && PCG_DIR="fluxless"
 info "==================================================================="
 info "  AFTER APPLY — verify"
 info "==================================================================="
 if [[ "$TOPOLOGY" == "2" ]]; then
   info "  kubectl get pods -n newrelic"
   info "  # Send test OTLP logs through the in-cluster path:"
-  info "  export NR_LICENSE_KEY=\$(awk '/^[[:space:]]*licenseKey:/ {print \$2}' azure/5-pcg/flux/pcg-values.yaml | tr -d '\"')"
+  info "  export NR_LICENSE_KEY=\$(awk '/^[[:space:]]*licenseKey:/ {print \$2}' azure/5-pcg/${PCG_DIR}/pcg-values.yaml | tr -d '\"')"
   if [[ "$PROXY" == "k" ]]; then
     # The test script defaults to the NGINX Service name; point it at Kong's.
     info "  PCG_HOSTNAME=pcg-kong-kong-proxy.newrelic.svc.cluster.local \\"
@@ -1060,7 +1061,7 @@ if [[ "$TOPOLOGY" == "2" ]]; then
   fi
 elif [[ "$TOPOLOGY" == "1" ]]; then
   info "  # Send test OTLP logs through the out-of-cluster path:"
-  info "  export NR_LICENSE_KEY=\$(awk '/^[[:space:]]*licenseKey:/ {print \$2}' azure/5-pcg/flux/pcg-values.yaml | tr -d '\"')"
+  info "  export NR_LICENSE_KEY=\$(awk '/^[[:space:]]*licenseKey:/ {print \$2}' azure/5-pcg/${PCG_DIR}/pcg-values.yaml | tr -d '\"')"
   info "  export CTX_APPS=$APPS_CLUSTER_NAME"
   info "  azure/tests/send-inventory-logs-out-of-cluster.sh       # expect 4 x HTTP 200"
   info "  # APM agent test: azure/tests/sample-app-apm-nodejs-out-of-cluster.yaml"
