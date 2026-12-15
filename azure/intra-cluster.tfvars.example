@@ -1,0 +1,106 @@
+# Intra-cluster pattern — shared tfvars
+#
+# Copy this to `intra-cluster.tfvars`, fill in YOUR values, then pass it to
+# every `terraform` command in the azure/README.md intra-cluster walkthrough.
+# Path depth varies per module (for example ../intra-cluster.tfvars from
+# azure/1-network, or ../../../intra-cluster.tfvars from
+# azure/4-dns-tls/cert-manager/4.1-installer).
+#
+# Terraform picks up only the variables each module declares and ignores the
+# rest (with a harmless "undeclared variable" warning). That means you set the
+# cluster name ONCE here and it propagates to every intra-cluster module.
+#
+# ─── FLUX vs FLUXLESS mode ───────────────────────────────────────────────────
+# This example works with EITHER 5-pcg/flux OR 5-pcg/fluxless. The values.yaml
+# files come from the New Relic install wizard (use the PROD environment, and
+# download them right before applying, because their credentials expire):
+#   - Flux mode:     ONE values.yaml   -> set pcg_values_file below
+#   - Fluxless mode: TWO values.yaml   -> set BOTH agent_control_values_file
+#                                         and pcg_values_file
+# The fleet must have been created for the mode you install. See
+# azure/5-pcg/{flux,fluxless}/README.md.
+#
+# Already have a VNet, cluster, cert-manager or ingress? See
+# intra-cluster-byo.tfvars.example for every variable with a description and
+# how to skip modules.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# REQUIRED — set these once
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Name your cluster. Drives every resource name: the resource group
+# ("<cluster_name>-rg"), the VNet ("<cluster_name>-vnet"), the AKS cluster and
+# the kubectl context. Must be the same value across all intra-cluster modules,
+# which is the whole point of this shared file.
+cluster_name = "pipeline-control-gateway-cluster"
+
+# Azure region. All resources go here.
+location = "eastus"
+
+# ─── Gateway values.yaml file paths (REQUIRED for 5-pcg/{flux,fluxless}) ─────
+# Relative paths resolve from the module folder you run terraform in, so these
+# lines work for both flux/ and fluxless/.
+pcg_values_file = "./pcg-values.yaml"
+# agent_control_values_file = "./agent-control-values.yaml"   # Fluxless mode only
+
+# ─────────────────────────────────────────────────────────────────────────────
+# OPTIONAL — sensible defaults provided; override only if you need to
+# ─────────────────────────────────────────────────────────────────────────────
+
+# VNet CIDR. Change if 10.0.0.0/16 conflicts with another VNet you peer with.
+vnet_cidr = "10.0.0.0/16"
+
+# Extra tags applied to every Azure resource.
+tags = {
+  Owner   = "your-name"
+  Purpose = "pipeline-control-gateway"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# azure/2-aks — OPTIONAL — override only if needed
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Leave empty to let Azure pick its current default supported AKS version.
+# kubernetes_version = ""
+
+# Zones the default node pool's VMs are spread across. This spreads NODES only.
+# Some subscriptions have no availability-zone support in a region; AKS then
+# fails with "AvailabilityZoneNotSupported". In that case set:
+# availability_zones = []
+# Module default: ["1", "2", "3"].
+
+# Default node pool sizing. The module's own default (3x Standard_D4s_v3,
+# autoscaling 3-6) is production sizing, and some subscriptions reject that VM
+# size. For a cheap first test use a size your subscription allows. The gateway
+# asks for roughly 1 CPU and 2 GiB per pod, so keep at least 3 small nodes:
+# node_pool = {
+#   vm_size             = "Standard_D2s_v5"
+#   os_disk_size_gb     = 30
+#   enable_auto_scaling = false
+#   node_count          = 3
+#   min_count           = 3
+#   max_count           = 3
+# }
+
+# Additional node pools beyond the default one. Empty by default.
+# extra_node_pools = {}
+
+# AKS API server access. REQUIRED: set exactly one of the three options below
+# (2-aks refuses to plan otherwise). Reaching a private cluster needs VPN, a
+# peered VNet or a runner inside the network.
+#   1) public endpoint, only your CIDR(s) (include the machine that runs Terraform):
+api_server_authorized_ip_ranges = ["203.0.113.10/32"]
+#   2) no public endpoint at all:
+# private_cluster_enabled = true
+#   3) deliberately open to the internet (not recommended):
+# allow_unrestricted_api_server = true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# azure/3-ingress/nginx — OPTIONAL
+# ─────────────────────────────────────────────────────────────────────────────
+
+# NGINX terminates TLS on port 443 using the Secret pcg-tls-secret created by
+# azure/4-dns-tls/cert-manager/4.3-pcg-certificate (default true). Set false
+# only when something in front of NGINX terminates TLS. Apply NGINX AFTER the
+# gateway and the certificate.
+nginx_tls_enabled = true

@@ -1,0 +1,305 @@
+# Intra-cluster pattern, BRING YOUR OWN (BYO) infrastructure — shared tfvars
+#
+# Copy this to `intra-cluster-byo.tfvars`, fill in YOUR values, then pass it to
+# every `terraform` command, for example:
+#   cd azure/4-dns-tls/cert-manager/4.1-installer
+#   terraform init && terraform apply -var-file=../../../intra-cluster-byo.tfvars
+# The relative path depends on the module's depth (../ from azure/1-network,
+# ../../../ from azure/4-dns-tls/cert-manager/4.1-installer).
+#
+# Terraform picks up only the variables each module declares and ignores the
+# rest (with a harmless warning). So you set cluster_name ONCE here and it
+# reaches every module.
+#
+# WHAT "BYO" MEANS HERE
+#   You already have some of the infrastructure. You do NOT apply that module;
+#   you set a few variables so the later modules find your resources by name.
+#   This file assumes the most common case for an intra-cluster test:
+#     - an existing VNet and subnet          -> skip azure/1-network
+#     - an existing AKS cluster              -> skip azure/2-aks
+#   Everything else (cert-manager, the gateway certificate, the gateway, NGINX)
+#   is applied normally. Section 3 shows how to skip those as well.
+#
+# APPLY ORDER (intra-cluster)
+#   skip 1-network, skip 2-aks, then:
+#   4.1-installer -> 4.2-cluster-issuer -> 4.3-pcg-certificate
+#   -> 5-pcg/flux OR 5-pcg/fluxless -> 3-ingress/nginx (or kong)
+#   The proxy (NGINX/Kong) goes AFTER the gateway: it resolves the gateway's
+#   Service when it starts.
+#
+# Real values go in intra-cluster-byo.tfvars (gitignored). Never commit it.
+# Out-of-cluster variables (Application Gateway, private DNS, two clusters) are
+# NOT here — see out-of-cluster-pcg.tfvars.example.
+
+# =============================================================================
+# 1. REQUIRED — set these once
+# =============================================================================
+
+# Name of your EXISTING AKS cluster. Every module looks the cluster up by this
+# name, so it must match exactly. Used together with resource_group_name below.
+cluster_name = "my-existing-aks"
+
+# Resource group that holds the existing AKS cluster. REQUIRED for BYO: the
+# default ("<cluster_name>-rg") is only right for clusters built by 2-aks.
+# Find it with:  az aks list --query "[].{name:name,rg:resourceGroup}" -o table
+resource_group_name = "my-existing-rg"
+
+# Azure region of the existing cluster.
+location = "eastus"
+
+# ID of the existing VNet the cluster lives in. Kept here for BYO so one file
+# describes the whole setup; intra-cluster modules do not read it, but the
+# out-of-cluster private DNS module (4.1-private-dns-zone) does.
+# Find it with:
+#   az network vnet list -g <resource_group_name> --query "[].id" -o tsv
+# Format: /subscriptions/<sub-id>/resourceGroups/<rg>/providers/Microsoft.Network/virtualNetworks/<vnet-name>
+vnet_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/my-existing-rg/providers/Microsoft.Network/virtualNetworks/my-existing-vnet"
+
+# Gateway values.yaml from the New Relic install wizard (REQUIRED for 5-pcg).
+#   Flux mode:     ONE file  -> set pcg_values_file only.
+#   Fluxless mode: TWO files -> set BOTH agent_control_values_file and pcg_values_file.
+# Relative paths resolve from the module directory you run terraform in.
+pcg_values_file = "./pcg-values.yaml"
+# agent_control_values_file = "./agent-control-values.yaml"   # Fluxless mode only
+
+# =============================================================================
+# 2. OPTIONAL SHARED — defaults are fine; uncomment to override
+# =============================================================================
+
+# Naming prefix used by module 1. Only matters if you skip a lookup by setting
+# the explicit IDs/names above. Leave unset for BYO (defaults to cluster_name).
+# vnet_name = ""
+
+# Extra Azure tags (modules 1-2) / Kubernetes labels (modules 3-5). Harmless to
+# leave on; useful for finding and deleting test resources.
+tags = {
+  Owner   = "your-name"
+  Purpose = "pipeline-control-gateway-byo-test"
+}
+
+# =============================================================================
+# 3. BYO SWITCHES — which modules to skip, and the variables that replace them
+# =============================================================================
+#
+# 3a. EXISTING VNET + SUBNET  (skip azure/1-network)
+#     Nothing else to set here for intra-cluster: the AKS cluster already exists,
+#     so no module needs the subnet ID. Only if you ALSO want module 2 to build a
+#     new cluster in your existing subnet, set:
+#       node_subnet_id = "/subscriptions/.../subnets/<your-node-subnet>"
+#
+# 3b. EXISTING AKS CLUSTER  (skip azure/2-aks)
+#     Set cluster_name + resource_group_name (section 1). Requirements:
+#       - local accounts enabled (these modules use the cluster admin
+#         credentials; check:  az aks show -g <rg> -n <name> --query disableLocalAccounts)
+#       - the API server reachable from where you run terraform
+#       - enough capacity: roughly 1 CPU and 2 GiB per gateway pod
+#
+# 3c. EXISTING cert-manager + ISSUER  (skip 4.1-installer AND 4.2-cluster-issuer)
+#     Uncomment and set the issuer your cert-manager already has, then apply only
+#     4.3-pcg-certificate:
+#       issuer_name         = "my-clusterissuer"
+#       issuer_kind         = "ClusterIssuer"
+#       ca_secret_name      = "my-ca-secret"        # Secret holding the issuing CA (set "" to skip pcg-ca-bundle)
+#       ca_public_configmap_name      = "my-ca-public"  # ConfigMap with the CA's PUBLIC cert under key ca.crt
+#       ca_public_configmap_namespace = "cert-manager"
+#     pcg-ca-bundle is built from that ConfigMap; the CA Secret itself is never read.
+#
+# 3d. EXISTING GATEWAY TLS SECRET  (skip 4.3-pcg-certificate)
+#     Create a kubernetes.io/tls Secret (keys tls.crt + tls.key) in the
+#     "newrelic" namespace whose SANs cover the proxy Service DNS name, then:
+#       tls_secret_name = "my-tls-secret"
+#     NOTE: skipping 4.3 ALSO skips the pcg-ca-bundle Secret that apps use to
+#     trust the gateway. Create it yourself:
+#       kubectl -n newrelic create secret generic pcg-ca-bundle \
+#         --from-file=ca.crt=<your-ca.pem> --from-file=pcg-ca.pem=<your-ca.pem>
+#
+# 3e. YOUR OWN INGRESS / REVERSE PROXY  (skip 3-ingress/nginx and /kong)
+#     Create your own Ingress with ingressClassName set to your controller,
+#     routing to Service "pipeline-control-gateway" in "newrelic":
+#       /v1/traces, /v1/metrics, /v1/logs                    -> port 4318
+#       /metric/v1, /v1/accounts/events, /agent_listener, /  -> port 80
+#       gRPC (OTLP)                                          -> port 4317
+
+# =============================================================================
+# 4. azure/2-aks — ONLY if you build the cluster instead of reusing one
+#    (skip this whole section for BYO)
+# =============================================================================
+
+# CIDR for AKS's internal Service network. Must NOT overlap the VNet.
+# service_cidr = "172.16.0.0/16"
+
+# IP of the cluster DNS service. Must sit inside service_cidr (convention: .10).
+# dns_service_ip = "172.16.0.10"
+
+# Subnet ID for the nodes. Empty = look it up by name from module 1.
+# node_subnet_id = ""
+
+# Kubernetes version. Empty = Azure's current default supported version.
+# kubernetes_version = ""
+
+# Zones the node VMs spread across. Set [] if your subscription has no zone
+# support in the region ("AvailabilityZoneNotSupported").
+# availability_zones = []
+
+# Default node pool. The module default is production sizing (3x Standard_D4s_v3,
+# autoscaling 3-6). For a cheap test use a size your subscription allows.
+# node_pool = {
+#   vm_size             = "Standard_D2s_v5"
+#   os_disk_size_gb     = 30
+#   enable_auto_scaling = false
+#   node_count          = 3
+#   min_count           = 3
+#   max_count           = 3
+# }
+
+# Additional node pools, keyed by pool name. Empty by default.
+# extra_node_pools = {}
+
+# AKS API server access (only when 2-aks creates the cluster). REQUIRED: set
+# exactly one of these. A private cluster needs VPN/peering to reach.
+api_server_authorized_ip_ranges = ["203.0.113.10/32"]   # public endpoint, only your CIDR(s)
+# private_cluster_enabled = true                        # no public endpoint
+# allow_unrestricted_api_server = true                  # open to the internet (not recommended)
+
+# =============================================================================
+# 5. azure/4-dns-tls/cert-manager — certificate chain
+# =============================================================================
+# CAUTION: do NOT set `namespace` or `create_namespace` here. Both are declared
+# by more than one module with different meanings (cert-manager vs newrelic),
+# so one value in this shared file would put things in the wrong namespace.
+
+# --- 4.1-installer (skip it if cert-manager already exists, see 3c) ----------
+
+# Helm chart version of cert-manager. Empty = latest at apply time (not
+# recommended once you have a validated version).
+# cert_manager_version = "v1.16.2"
+
+# --- 4.2-cluster-issuer (skip it if you already have an issuer, see 3c) ------
+
+# Create the self-signed bootstrap issuer, the internal CA and the CA issuer.
+# Set false for BYO and apply 4.3 against your own issuer instead.
+# create_internal_ca = true
+
+# Name of the CA Certificate object.
+# ca_name = "internal-ca"
+
+# Common Name on the internal CA certificate.
+# ca_common_name = "Pipeline Control Internal CA"
+
+# Secret holding the internal CA (also read by 4.3 to build pcg-ca-bundle).
+# ca_secret_name = "internal-ca-secret"
+
+# Name of the ClusterIssuer that signs the gateway certificate (also read by 4.3).
+# issuer_name = "internal-ca-issuer"
+
+# --- 4.3-pcg-certificate -----------------------------------------------------
+
+# Kind of the issuer: "ClusterIssuer" (default) or a namespaced "Issuer".
+# issuer_kind = "ClusterIssuer"
+
+# ConfigMap (key ca.crt, public cert only) that pcg-ca-bundle is built from. Written by
+# 4.2-cluster-issuer's trust-manager Bundle (defaults below match it).
+# ca_public_configmap_name      = "pcg-ca-public"
+# ca_public_configmap_namespace = "cert-manager"
+
+# Namespace the gateway runs in. Must match nginx/kong's pcg_namespace, 5-pcg
+# and 4.3 (all default to "newrelic").
+# pcg_namespace = "newrelic"
+
+# Name of the Certificate object.
+# certificate_name = "pcg-certificate"
+
+# Name of the Secret the gateway certificate + key are written to. NGINX/Kong's
+# tls_secret_name MUST match this.
+# secret_name = "pcg-tls-secret"
+
+# Certificate lifetime and how long before expiry cert-manager renews it.
+# certificate_duration     = "8760h"   # 1 year
+# certificate_renew_before = "720h"    # 30 days
+
+# Names for the friendly hostname (BYO-DNS only; not needed intra-cluster).
+# pcg_subdomain   = "pcg"
+# internal_domain = "internal.newrelic"
+
+# Extra DNS names (SANs) to put on the certificate, e.g. a hostname your own
+# ingress uses. Apps verifying TLS must call the gateway by one of these names.
+# additional_dns_names = []
+
+# SANs for the proxy Services. Change ONLY if you changed the Service name or
+# namespace of NGINX/Kong, otherwise TLS fails with a name mismatch.
+# nginx_service_name = "pcg-nginx"
+# nginx_namespace    = "newrelic"
+# kong_service_name  = "pcg-kong-kong-proxy"
+# kong_namespace     = ""              # empty = same as nginx_namespace
+
+# Shared by 4.3 and the proxies:
+#   tls_secret_name (below) must equal 4.3's secret_name.
+tls_secret_name = "pcg-tls-secret"
+
+# =============================================================================
+# 6. azure/5-pcg — the gateway (cannot be skipped)
+# =============================================================================
+
+# Create the gateway namespace. Default false because 4.3 already creates it.
+# Set true ONLY if you skipped 4.3 (3d) and the namespace does not exist.
+# create_pcg_namespace = false
+
+# Extra wait after the gateway installs, before anything downstream (NGINX/Kong)
+# references its Service. Raise on slow clusters.
+# pcg_wait_duration = "30s"            # fluxless default (flux default is "180s")
+
+# --- Flux mode only (5-pcg/flux) ---
+# agent_control_bootstrap_chart_version = "1.8.12"
+# create_agent_control_namespace        = true
+# agent_control_namespace               = "newrelic-agent-control"
+
+# --- Fluxless mode only (5-pcg/fluxless) ---
+# agent_control_chart_version = "1.7.17"
+# pcg_chart_version          = "2.5.0"
+# agent_control_wait_duration = "30s"
+
+# The 5-pcg Ingress / Private DNS variables (create_agic_ingress, pcg_service_name,
+# pcg_*_port, pcg_agic_tls_secret_name, create_private_dns_record,
+# private_dns_zone_*, appgw_private_ip, ingress_class_name, ingress_annotations)
+# are OUT-OF-CLUSTER only. Leave them at their defaults here; set them in
+# out-of-cluster-pcg.tfvars.
+
+# =============================================================================
+# 7. azure/3-ingress/nginx (apply AFTER 5-pcg) — OR kong, below
+# =============================================================================
+
+# NGINX terminates TLS on port 443 using tls_secret_name. Default true. Needs
+# the Secret from 4.3 (or your own, see 3d) to exist first, otherwise NGINX
+# crash-loops on the missing mount. Set false only if something in front of
+# NGINX terminates TLS.
+nginx_tls_enabled = true
+
+# Namespace NGINX is deployed into.
+# namespace = "newrelic"   # leave unset; see CAUTION in section 5
+
+# Service name, replica count, image and resources.
+# service_name = "pcg-nginx"
+# replicas     = 2
+# nginx_image  = "nginx:1.25-alpine"
+# resources    = {}        # see 3-ingress/nginx/variables.tf for the object shape
+
+# Where NGINX forwards to: the gateway's Service and ports.
+# pcg_upstream_service_name     = "pipeline-control-gateway"
+# pcg_upstream_otlp_http_port   = 4318
+# pcg_upstream_otlp_grpc_port   = 4317
+# pcg_upstream_nr_receiver_port = 80
+# pcg_health_port               = 13133
+
+# Hostname apps call. Default is the in-cluster Service DNS name. DO NOT set
+# pcg_hostname in this shared file: 5-pcg uses the same name for the out-of-cluster
+# Ingress, so one value would be wrong for one of them.
+# pcg_hostname = "pcg-nginx.newrelic.svc.cluster.local"
+
+# --- Kong instead of NGINX (azure/3-ingress/kong) ---
+# Do not apply both. Kong's Service is pcg-kong-kong-proxy; apps call
+# pcg-kong-kong-proxy.newrelic.svc.cluster.local.
+# proxy_tls_enabled  = true          # Kong terminates TLS on 443
+# release_name       = "pcg-kong"    # changing it changes the Service name: also set 4.3's kong_service_name
+# kong_chart_version = "2.38.0"
+# kong_image_tag     = "3.7"
+# (Kong's replicas default is also 2.)

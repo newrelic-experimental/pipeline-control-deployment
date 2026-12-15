@@ -1,0 +1,177 @@
+# Out-of-cluster pattern — gateway-side (pcg) cluster tfvars
+#
+# For when the workloads sending telemetry run outside the cluster the gateway
+# runs in. Two AKS clusters share one VNet: this file is for the gateway
+# cluster, out-of-cluster-apps.tfvars.example for the sender cluster. Traffic
+# enters through Application Gateway (AGIC) at a private IP, resolved via a
+# Private DNS zone.
+#
+# Mirrors aws/out-of-cluster-private-dns-pcg.tfvars.example.
+#
+# Usage:
+#   1. Copy to `out-of-cluster-pcg.tfvars`  and fill in YOUR values.
+#   2. Apply 1-network ONCE (creates the shared VNet, both node subnets, and
+#      the reserved Application Gateway subnet):
+#        cd azure/1-network
+#        terraform init
+#        terraform apply -var-file=../out-of-cluster-pcg.tfvars
+#   3. Apply 2-aks in the pcg-cluster workspace:
+#        cd azure/2-aks
+#        terraform init
+#        terraform workspace new pcg-cluster
+#        terraform apply -var-file=../out-of-cluster-pcg.tfvars
+#   4. Repeat step 3 for the apps cluster with out-of-cluster-apps.tfvars:
+#        terraform workspace new apps-cluster
+#        terraform apply -var-file=../out-of-cluster-apps.tfvars
+#   5. 3-ingress/agic (against the pcg cluster), then
+#      4-dns-tls/private/4.1-private-dns-zone, 4.2-out-of-cluster-tls, then
+#      5-pcg/flux or 5-pcg/fluxless, each with -var-file=../.../out-of-cluster-pcg.tfvars
+#      (adjust the relative path per module).
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CLUSTER IDENTITY
+# ─────────────────────────────────────────────────────────────────────────────
+
+cluster_name = "pcg-cluster"
+
+# vnet_name = naming prefix for the shared VNet/RG ("<vnet_name>-vnet",
+# "<vnet_name>-rg"). Set to a shared name (not cluster_name) so both clusters
+# look up the same VNet.
+vnet_name = "pcg-shared"
+
+# One node subnet per cluster, created by 1-network. Only READ by 1-network;
+# keep identical in the apps file.
+node_subnet_names = ["pcg-cluster", "apps-cluster"]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TWO-CLUSTER MODULES — read by 4.2-out-of-cluster-tls
+# ─────────────────────────────────────────────────────────────────────────────
+# Single-cluster modules ignore these with a harmless warning.
+pcg_cluster_name  = "pcg-cluster"
+apps_cluster_name = "apps-cluster"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# NETWORK + REGION
+# ─────────────────────────────────────────────────────────────────────────────
+
+location = "eastus"
+
+# VNet CIDR. Change if 10.0.0.0/16 conflicts with a peer VNet.
+vnet_cidr = "10.0.0.0/16"
+
+# Required for this topology: reserves/creates the dedicated Application
+# Gateway subnet.
+create_appgw_subnet = true
+
+# Must fall inside the Application Gateway subnet (default 10.0.0.0/24).
+# Read by 3-ingress/agic (frontend IP) and 5-pcg (DNS A-record target).
+appgw_private_ip = "10.0.0.10"
+
+# Leave empty for Azure's current default AKS version.
+# kubernetes_version = ""
+
+# Set [] if your subscription/region has no AZ support.
+availability_zones = []
+
+# AKS API server access. REQUIRED: set exactly one of the three options below
+# (2-aks refuses to plan otherwise). Include the public IP of the machine that
+# runs Terraform. A private cluster needs VPN, a peered VNet or a runner inside
+# the network, and the out-of-cluster modules talk to BOTH clusters. The NAT
+# gateway's IP (the nodes' egress) is added for you when module 1's network is used.
+api_server_authorized_ip_ranges = ["203.0.113.10/32"]
+# private_cluster_enabled       = true      # no public endpoint
+# allow_unrestricted_api_server = true      # open to the internet (not recommended)
+
+# Sized for testing; the module default is production sizing.
+node_pool = {
+  vm_size             = "Standard_D2s_v5"
+  os_disk_size_gb     = 30
+  enable_auto_scaling = false
+  node_count          = 3
+  min_count           = 3
+  max_count           = 3
+}
+
+tags = {
+  Owner    = "your-name"
+  Purpose  = "pipeline-control-gateway"
+  Topology = "out-of-cluster"
+  Cluster  = "pcg-cluster"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AGIC INGRESS + PRIVATE DNS RECORD — consumed by azure/5-pcg/*
+# ─────────────────────────────────────────────────────────────────────────────
+# Turns on the Ingress + A-record branches that are off by default for the
+# intra-cluster pattern.
+
+create_agic_ingress       = true
+create_private_dns_record = true
+pcg_hostname              = "pcg.internal.newrelic"
+
+# From 4.1-private-dns-zone's outputs (zone_name / dns_resource_group_name).
+private_dns_zone_name                = "internal.newrelic"
+private_dns_zone_resource_group_name = "" # empty = the shared resource group
+
+# TLS Secret AGIC reads; created by 4.2-out-of-cluster-tls (matches its default).
+pcg_agic_tls_secret_name = "pcg-agic-tls-secret"
+
+# OPTIONAL layered mode: Application Gateway -> Kong -> gateway.
+# Uncomment, then apply 3-ingress/kong AFTER 5-pcg with
+#   -var="proxy_tls_enabled=false"   (see 3-ingress/kong/README.md)
+# For NGINX instead, use pcg_service_name = "pcg-nginx" and apply 3-ingress/nginx
+# with -var="nginx_tls_enabled=false".
+# pcg_service_name     = "pcg-kong-kong-proxy"
+# pcg_otlp_http_port   = 80
+# pcg_nr_receiver_port = 80
+
+# ─────────────────────────────────────────────────────────────────────────────
+# OPTIONAL — OTLP gRPC through an internal load balancer (5-pcg/*)
+# ─────────────────────────────────────────────────────────────────────────────
+# Application Gateway cannot carry gRPC, so gRPC (4317) needs its own path: an
+# Azure internal (layer 4) load balancer straight to the gateway pods, plus a
+# private DNS record. PLAINTEXT (no TLS), VNet-internal only. Senders then use
+# <grpc_hostname>:4317 (for example with --otlp-insecure). Off by default.
+# create_grpc_internal_lb = true
+# grpc_hostname           = "pcg-grpc.internal.newrelic"   # must sit inside private_dns_zone_name
+# grpc_lb_subnet_name     = ""                              # empty = the pcg cluster's node subnet
+# grpc_target_service_name = "pipeline-control-gateway"     # keep, even with a layered proxy
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TLS — cert-manager CA (the default) or Terraform-generated / your own CA
+# ─────────────────────────────────────────────────────────────────────────────
+# Default (ca_source = "cert-manager"): cert-manager in the pcg cluster owns the
+# CA and the gateway cert (no private keys in Terraform state, the leaf renews
+# automatically). 4.2-out-of-cluster-tls then only copies the CA's PUBLIC cert
+# to the apps cluster, which it reads from a ConfigMap published by trust-manager
+# (no script runs during apply). Apply order:
+#   4-dns-tls/cert-manager/4.1-installer -> 4.2-cluster-issuer ->
+#   4.3-pcg-certificate -> private/4.1-private-dns-zone ->
+#   private/4.2-out-of-cluster-tls -> 5-pcg   (3-ingress/agic stays where it is)
+# (all with -var-file=../.../out-of-cluster-pcg.tfvars).
+# Destroy private/4.2-out-of-cluster-tls BEFORE cert-manager.
+#
+# 4.3-pcg-certificate reads these two: the Secret AGIC reads, and the SANs
+# (must include pcg_hostname; pcg_subdomain + "." + internal_domain = pcg_hostname).
+secret_name     = "pcg-agic-tls-secret"
+pcg_subdomain   = "pcg"
+internal_domain = "internal.newrelic"
+#
+# Opt-out: ca_source = "terraform" — 4.2-out-of-cluster-tls generates a CA and
+# signs the server cert itself (or uses your ca_cert_pem + ca_private_key_pem).
+# Their private keys are stored in Terraform state and the certs are NOT renewed
+# automatically. Skip the cert-manager modules in that case.
+# ca_source = "terraform"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GATEWAY VALUES FILES — from the New Relic install wizard
+# ─────────────────────────────────────────────────────────────────────────────
+# Use PROD values (not nrStaging: true) and download them right before
+# applying, because their credentials expire. The fleet must have been created
+# for the install mode you use. These files hold your license key: they are
+# gitignored (*values.yaml); never commit them.
+#   Flux mode:     ONE file  -> pcg_values_file (save next to 5-pcg/flux)
+#   Fluxless mode: TWO files -> pcg_values_file AND agent_control_values_file
+#                  (save next to 5-pcg/fluxless)
+pcg_values_file = "./pcg-values.yaml"
+# agent_control_values_file = "./agent-control-values.yaml"   # Fluxless only

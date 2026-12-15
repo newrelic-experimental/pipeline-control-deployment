@@ -1,0 +1,19 @@
+# Where Terraform keeps its state: an Azure Storage account you already own.
+#
+#   cp azure/backend.hcl.example azure/backend.hcl     # then edit the values
+#   terraform init -backend-config=<repo>/azure/backend.hcl
+#
+# scripts/deploy.sh can write azure/backend.hcl for you and prints the init
+# commands with the flag. azure/backend.hcl is gitignored.
+#
+# Sign-in is your Azure login (use_azuread_auth is set in each module): run
+# `az login`. You need "Storage Blob Data Contributor" on the container. No
+# storage account key or SAS token is used.
+#
+# The state holds secrets (for example fleet credentials). Use a storage
+# account that is encrypted (a customer-managed key if your policy requires
+# it), has blob versioning and soft delete enabled, has public network access
+# disabled or restricted, and limits who can read the container.
+resource_group_name  = "my-tfstate-rg"
+storage_account_name = "mytfstate"
+container_name       = "tfstate"
